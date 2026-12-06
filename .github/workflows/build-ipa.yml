@@ -1,0 +1,83 @@
+name: Build RidePulse iOS IPA
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Compile Unsigned RidePulse.ipa on macOS
+    runs-on: macos-15
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+
+      - name: Ensure XcodeGen Installed
+        run: |
+          if ! command -v xcodegen &> /dev/null; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+          xcodebuild -version
+
+      - name: Generate Xcode Project
+        run: xcodegen generate
+
+      - name: Compile Release iOS App & Dynamic Island Widget Extension
+        run: |
+          xcodebuild clean build \
+            -project RidePulse.xcodeproj \
+            -scheme RidePulse \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package RidePulse.ipa
+        run: |
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/RidePulse.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo " RidePulse.app not found!"
+            exit 1
+          fi
+
+          echo "Embedded PlugIns check:"
+          ls -la "$APP_PATH/PlugIns" || true
+
+          # Apply clean ad-hoc signature so Sideloadly / AltStore / SideStore / TrollStore accept it seamlessly
+          if [ -d "$APP_PATH/PlugIns/RidePulseWidgetExtension.appex" ]; then
+            codesign --force --sign - --timestamp=none "$APP_PATH/PlugIns/RidePulseWidgetExtension.appex"
+          fi
+          codesign --force --sign - --timestamp=none "$APP_PATH"
+
+          mkdir -p "$RUNNER_TEMP/ipa_stage/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa_stage/Payload/"
+          cd "$RUNNER_TEMP/ipa_stage"
+          zip -qry "$GITHUB_WORKSPACE/RidePulse.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/RidePulse.ipa"
+
+      - name: Upload RidePulse.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RidePulse-iOS-IPA
+          path: RidePulse.ipa
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Publish Latest Release IPA
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.1.0-ios
+          name: RidePulse iOS v2.1.0 (Dynamic Island & Background Audio/GPS)
+          files: RidePulse.ipa
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
